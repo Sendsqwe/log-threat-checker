@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+*$py.class
+report.json
+.vscode/
+.idea/
+
