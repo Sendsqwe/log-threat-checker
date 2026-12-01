@@ -2,29 +2,62 @@ import re
 from datetime import datetime
 import argparse
 import json
-
+from urllib.parse import unquote
 LOG_PATTERN = r'^(\S+)\s+-\s+-\s+\[([^\]]+)\]\s+"([A-Z]+)\s+(\S+)\s+HTTP/[0-9.]+"\s+(\d{3})\s+\d+\s+"[^"]*"\s+"([^"]*)"'
-
+#FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY 
 RULES = {
     "SQL-Injection": [
-        "union", "select", "1=1", "waitfor delay",
-        "benchmark(", "sleep(", "information_schema"
+        "union select", "union all select", "select ", "insert into", "drop table",
+        "1=1", "1=2", "' or '1'='1", "\" or \"1\"=\"1", " or 1=1", " and 1=1",
+        "waitfor delay", "benchmark(", "sleep(", "pg_sleep(",
+        "information_schema", "sys.objects", "load_file(", "into outfile",
+        "group_concat(", "extractvalue(", "updatexml(", "xp_cmdshell"
     ],
     "XSS-Injection": [
-        "<script>", "javascript:", "onerror=",
-        "onload=", "alert(", "document.cookie"
+        "<script", "</script>", "javascript:", "vbscript:",
+        "onerror=", "onload=", "onmouseover=", "onfocus=", "onclick=",
+        "alert(", "prompt(", "confirm(", "document.cookie",
+        "document.location", "window.location", "<img src=x", "<svg/onload",
+        "eval(", "fromcharcode"
     ],
-    "Path-Scanner": [
-        "/etc/passwd", "..", ".env", ".git/config",
-        "wp-admin", "phpmyadmin", "config.php", "backup.zip", "phpinfo.php"
+    "Command-Injection": [
+        "; ls", "; cat", "; id", "; whoami", "; pwd", "; uname",
+        "| ls", "| cat", "| id", "| whoami", "&& id", "&& whoami",
+        "`id`", "`whoami`", "$(id)", "$(whoami)", "/bin/sh", "/bin/bash",
+        "cmd.exe", "powershell", "wget http", "curl http", "nc -e", "ncat "
+    ],
+    "Path-Traversal-LFI": [
+        "../", "..\\", "%2e%2e/", "%2e%2e\\", "....//",
+        "/etc/passwd", "/etc/shadow", "/etc/hosts", "/proc/self/environ",
+        "c:\\windows\\win.ini", "boot.ini", "php://filter", "php://input",
+        "file://", "expect://", "zip://"
+    ],
+    "Sensitive-Files-Scanner": [
+        ".env", ".git/config", ".git/head", ".svn/entries", ".htaccess", ".htpasswd",
+        "wp-admin", "wp-login.php", "wp-config.php", "xmlrpc.php",
+        "phpmyadmin", "pma/", "adminer.php", "config.php", "configuration.php",
+        "backup.zip", "backup.sql", "dump.sql", "db.sql", "database.sql",
+        "phpinfo.php", "info.php", "test.php", "shell.php", "c99.php", "r57.php",
+        "actuator/env", "actuator/heapdump", "server-status", "swagger-ui"
+    ],
+    "SSRF-RFI": [
+        "169.254.169.254", "metadata.google.internal", "127.0.0.1", "localhost:",
+        "http://0.0.0.0", "[::1]", "file:///", "gopher://", "dict://", "ldap://"
+    ],
+    "SSTI-Log4j": [
+        "${jndi:", "${lower:", "${upper:", "${env:",
+        "{{7*7}}", "{{7*'7'}}", "${7*7}", "<%= 7*7 %>", "#{7*7}",
+        "__class__", "__mro__", "__subclasses__", "__globals__"
     ],
     "Scanner-Toolkit": [
-        "nikto", "nmap", "wpscan", "dirbuster",
-        "gobuster", "nuclei", "python-requests", "curl", "go-http-client"
+        "nikto", "nmap", "wpscan", "dirbuster", "gobuster", "feroxbuster", "ffuf",
+        "nuclei", "sqlmap", "acunetix", "nessus", "openvas", "burpsuite", "zaproxy",
+        "masscan", "hydra", "medusa", "whatweb", "joomscan",
+        "python-requests", "python-urllib", "aiohttp", "curl/", "wget/",
+        "go-http-client", "libwww-perl", "scrapy", "httpclient"
     ]
 }
-
-
+#FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY FSOCIETY 
 class log_entry:
     def __init__(self, ip, timestamp, method, url, status, user_agent):
         self.ip = ip
@@ -33,11 +66,18 @@ class log_entry:
         self.url = url
         self.status = int(status)
         self.user_agent = user_agent
+    def testurl(self, count=10):
+        url = self.url
+        for _ in range(count):
+            decoder = unquote(url)
+            if decoder == url:
+                break
+            url = decoder
+        return url
 
     def threat_detect(self):
-        if self.status == 401 and "/login" in self.url:
-            return "Bruteforce"
-        target = f"{self.url} {self.user_agent}".lower()
+        dec_url = self.testurl(5)
+        target = f"{dec_url} {self.user_agent}".lower()
         for threat, signatures in RULES.items():
             if any(sig in target for sig in signatures):
                 return threat
@@ -66,7 +106,7 @@ class log_datafilter(log_entry):
 
 class log_engine:
     def __init__(self, const=None, filter=None, log_path="access.log"):
-        self.entries = []
+        self.bf = {}
         self.log_path = log_path
         self.filter = filter
         self.const = const
@@ -81,16 +121,23 @@ class log_engine:
                 if match:
                     if self.const == "date":
                         entry = log_datafilter(*match.groups())
-                        self.entries.append(entry)
                         threat = entry.threat_detect(self.filter)
                     elif self.const == "ip":
                         entry = log_ip(*match.groups())
-                        self.entries.append(entry)
                         threat = entry.threat_detect(self.filter)
                     else:
                         entry = log_entry(*match.groups())
-                        self.entries.append(entry)
                         threat = entry.threat_detect()
+
+                    if entry.status == 401 and "/login" in entry.url:
+                        if self.const is None:
+                            self.bf[entry.ip] = self.bf.get(entry.ip, 0) + 1
+                        elif self.const == "ip" and entry.ip == self.filter:
+                            self.bf[entry.ip] = self.bf.get(entry.ip, 0) + 1
+                        elif self.const == "date":
+                            obj_date = datetime.strptime(entry.timestamp, "%d/%b/%Y:%H:%M:%S %z")
+                            if obj_date.strftime("%d.%m.%y") == self.filter:
+                                self.bf[entry.ip] = self.bf.get(entry.ip, 0) + 1
 
                     if threat:
                         self.found_threats.append({
@@ -103,6 +150,14 @@ class log_engine:
                             "user_agent": entry.user_agent
                         })
                         print(f"[!] THREAT DETECTED [{threat}] : {entry.ip} -> {entry.url} | TIME({entry.timestamp})")
+        for ip, count in self.bf.items():
+            if count >= 5:
+                print(f"[!] BRUTEFORCE DETECTED: {ip} ({count} attempts)")
+                self.found_threats.append({
+                    "ip": ip,
+                    "threat": "BruteForce",
+                    "attempts": count
+                })
 
     def save_json(self, output_path):
         report = {
@@ -114,7 +169,7 @@ class log_engine:
             json.dump(report, r, indent=4, ensure_ascii=False)
         print(f"[+] Report successfully saved to: {output_path}")
 
-
+        
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Log Threat Checker - Modular HTTP Log Security Analyzer by sendsw")
     parser.add_argument("file", help="Path to access.log file")
